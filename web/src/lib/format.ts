@@ -20,6 +20,7 @@ export function agoText(ts: number | null | undefined, now = Date.now()): string
 export const mbText = (bytes: number): string => `${(bytes / MB).toFixed(1)} MB`;
 
 export const GB = 1024 ** 3;
+export const gbText = (bytes: number): string => `${(bytes / GB).toFixed(1)} GB`;
 // A size in the largest fitting unit: "1.5 GB", "12.0 MB", "3.2 kB", "512 B".
 export function sizeText(bytes: number): string {
   if (bytes >= GB) return `${(bytes / GB).toFixed(1)} GB`;

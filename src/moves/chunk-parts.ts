@@ -1,4 +1,5 @@
-import { readdirSync, rmSync } from 'fs';
+import { rmSync } from 'fs';
+import { listDirSync } from '../fs-util';
 import { join } from 'path';
 import { PrivateFileInvalid, readPrivateJson, writePrivateJson } from '../fleet/private-file';
 import type { ImportMap } from './import';
@@ -56,12 +57,7 @@ export function writeChunkPart(dataDir: string, moveId: string, chunkId: string,
 
 // Every chunk part of a move (a delete-cancel's import maps).
 export function allChunkParts(dataDir: string, moveId: string): ChunkPart[] {
-  let names: string[];
-  try {
-    names = readdirSync(chunkPartsDir(dataDir, moveId));
-  } catch {
-    return [];
-  }
+  const names = listDirSync(chunkPartsDir(dataDir, moveId));
   const out: ChunkPart[] = [];
   for (const n of names.sort()) {
     const m = /^(stills|clips|events|checks|archive|ptz)_(\d{4}-\d{2}-\d{2})\.json$/.exec(n);

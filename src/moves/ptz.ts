@@ -6,6 +6,7 @@ import type { Catalog } from '../catalog/db';
 import { listPositions, replaceCameraPositions, type PtzPositionRow } from '../catalog/ptz-positions';
 import { POSITIONS_MAX } from '../camera/capabilities';
 import { checkName } from '../ptz/positions';
+import { isObj } from '../util/obj';
 import type { TableRows } from './inventory';
 
 export type PtzWireRow = Omit<PtzPositionRow, 'cam'>;
@@ -34,7 +35,7 @@ export function ptzRowsProblem(rows: unknown): string | null {
   let homes = 0;
   for (const [i, r] of rows.entries()) {
     const at = `rows.${i}`;
-    if (typeof r !== 'object' || r === null || Array.isArray(r)) return at;
+    if (!isObj(r)) return at;
     const o = r as Record<string, unknown>;
     const keys = Object.keys(o);
     if (keys.length !== KEYS.length || !KEYS.every((k) => keys.includes(k))) return at;

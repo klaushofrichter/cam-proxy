@@ -1,7 +1,7 @@
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
-import { deleteCameraPositions } from './catalog/ptz-positions';
+import { deleteCameraPositions, listPositions } from './catalog/ptz-positions';
 import { MoveLeftovers, removePasswordLine } from './moves/leftovers';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
 import http from 'http';
 import https from 'https';
 import type { AddressInfo } from 'net';
@@ -11,7 +11,7 @@ import { adoptLegacyUsage, usageByCamera, clearUnmapped, countAnalysesByStatus, 
 import { countAllClips, countClips } from './catalog/clips';
 import { closeAllOpen, countEventsByKind, countRecoveredEvents, openEvents } from './catalog/events';
 import { bareHost, splitHost } from './camera/http';
-import { ReolinkClient } from './camera/client';
+import { ReolinkClient, type CameraTrust } from './camera/client';
 import { localOffsetMinutes } from './analytics/local-day';
 import { tlsApi } from './api/tls-api';
 import { CaError, siteCa, writeSecret, type SiteCa } from './tls/ca';
@@ -19,7 +19,6 @@ import { CameraCerts, RotateBusyError, type TlsView } from './tls/camera-certs';
 import { issuedBy, issueLeaf, leafOf, renewalDue, type Leaf } from './tls/leaf';
 import { pushCertificate, type PushResult } from './tls/push';
 import { servedCertificate, type Served } from './tls/served';
-import type { CameraTrust } from './camera/client';
 import type { StatusPoller } from './camera/status';
 import type { EventIntake } from './events/intake';
 import { CameraRegistry } from './cameras/registry';
@@ -34,7 +33,7 @@ import { SwitchRegistry } from './camera/switch/registry';
 import { restartProcess } from './process-restart';
 import type { Config } from './config/defaults';
 import { applyOverrides, configRevision, getPath, needsProcessRestart, needsRestart, removeOverride, setPath, settingPaths, type Loaded } from './config/load';
-import { cameraFtpOff, setupCameraFtp, testCameraFtp, type FtpTarget } from './clips/camera-ftp';
+import { cameraFtpOff, readCameraFtp, setupCameraFtp, testCameraFtp, type FtpTarget } from './clips/camera-ftp';
 import { runSetupAction } from './onboarding/setup';
 import { createClipsSide, ftpUsers, type ClipsSide } from './clips/side';
 import type { RecordingsSide } from './recordings/side';
@@ -76,7 +75,7 @@ import { Journal } from './fleet/journal';
 import { OverridesBackups } from './fleet/backups';
 import { configHandlers, type ConfigCommandDeps } from './fleet/config-commands';
 import { analyticsHandlers } from './fleet/analytics-commands';
-import { cameraHandlers } from './fleet/camera-commands';
+import { cameraHandlers, verifyFtp } from './fleet/camera-commands';
 import { decommissionHandlers } from './fleet/decommission-commands';
 import { cameraContent, deleteCameraContent } from './onboarding/content';
 import { moveHandlers } from './moves/commands';
@@ -103,10 +102,7 @@ import { switchesApi } from './api/switches-api';
 import { proxyZone } from './onboarding/zone';
 import { compactOf } from './onboarding/status';
 import { RemoveLeftovers } from './onboarding/remove-leftovers';
-import { listPositions } from './catalog/ptz-positions';
-import { readCameraFtp } from './clips/camera-ftp';
 import { profileWarnings } from './config/profile';
-import { verifyFtp } from './fleet/camera-commands';
 import { availableParallelism, loadavg } from 'os';
 import { CommandRunner, type Handler } from './fleet/commands';
 import { ReplayGuard } from './fleet/replay';
@@ -126,6 +122,9 @@ import type { Timing } from './fleet/client';
 import { CONFIG_SCHEMA } from './config/schema';
 import { profileReport, type ProfileFacts, type ProfileReport } from './health/profile';
 import { bad, notFound, perMinute } from './api/respond';
+import { listDirSync } from './fs-util';
+import { MINUTE } from './time-units';
+import { jsonEqual } from './util/obj';
 
 export const VERSION = process.env.CAMPROXY_VERSION ?? 'dev';
 
@@ -373,13 +372,13 @@ export function createProxy(initial: Loaded, opts: ProxyOptions = {}): Proxy {
         return pushCertificate({ served: () => servedOf(id), bind, command: (cmd, p) => client.command(cmd, p), relogin: () => client.forgetToken(), logout: () => client.logout() }, issue, { ...opts.tlsPush, ...po });
       },
       openEvent: (id) => openEvents(catalog, id).length > 0,
-      localHour: (t, id) => new Date(t + localOffsetMinutes(t, cams.get(id)?.timeInfo()) * 60_000).getUTCHours(),
+      localHour: (t, id) => new Date(t + localOffsetMinutes(t, cams.get(id)?.timeInfo()) * MINUTE).getUTCHours(),
       onTrust: (id) => cams.get(id)?.applyTrust(),
       audit,
       onPush: (id, outcome) => metrics.onCertPush(id, outcome),
     });
   // Camera trust left from a site CA (tls.site unset later): kept, never dropped to unverified.
-  const hasCameraTrust = () => existsSync(join(tlsDir, 'cameras', 'state.json')) || (existsSync(join(tlsDir, 'cameras')) && readdirSync(join(tlsDir, 'cameras')).some((f) => /\.crt(\.old-.*)?$/.test(f)));
+  const hasCameraTrust = () => existsSync(join(tlsDir, 'cameras', 'state.json')) || listDirSync(join(tlsDir, 'cameras')).some((f) => /\.crt(\.old-.*)?$/.test(f));
   const startSiteCa = async (): Promise<void> => {
     const site = running.tls.site;
     if (!site) {
@@ -480,6 +479,19 @@ export function createProxy(initial: Loaded, opts: ProxyOptions = {}): Proxy {
   const ftpTargetFor = (id: string) => (): FtpTarget => {
     const c = cameraConfig(running, id)!;
     return { server: running.ftp.publicHost ?? '', port: running.ftp.port, user: c.ftp.user, password: loaded.secrets.ftpPassword ?? '', tls: running.ftp.tls, stream: c.ftp.stream };
+  };
+  // Point the camera's FTP at this proxy / switch it off, and note the answer for the FTP check (#93).
+  const ftpSetup = async (cam: string, t: FtpTarget = ftpTargetFor(cam)()) => {
+    const w = worker(cam);
+    const f = await setupCameraFtp(w.client, t);
+    w.ftpWatch.note(f);
+    return f;
+  };
+  const ftpOff = async (cam: string) => {
+    const w = worker(cam);
+    const f = await cameraFtpOff(w.client, ftpTargetFor(cam)());
+    w.ftpWatch.note(f);
+    return f;
   };
   // One go2rtc for every camera with stills (spec 2026-10-05-multi-camera-host-design
   // §8.5), none while stills are off everywhere. Made anew on a restart that
@@ -607,7 +619,7 @@ export function createProxy(initial: Loaded, opts: ProxyOptions = {}): Proxy {
   const repairTmp = join(inventoryDir, 'tmp');
   try {
     mkdirSync(repairTmp, { recursive: true });
-    for (const f of readdirSync(repairTmp)) rmSync(join(repairTmp, f), { force: true, recursive: true });
+    for (const f of listDirSync(repairTmp)) rmSync(join(repairTmp, f), { force: true, recursive: true });
   } catch (err) {
     logger.warn({ err: (err as Error).message }, 'inventory_tmp_cleanup_failed');
   }
@@ -775,8 +787,8 @@ export function createProxy(initial: Loaded, opts: ProxyOptions = {}): Proxy {
       else if (node.moved === undefined) delete running.cameras[id].moved;
       else running.cameras[id].moved = node.moved;
     }
-    if (JSON.stringify(cameraIds(running)) !== JSON.stringify(all)) running.cameraOrder = [...all];
-    if (JSON.stringify(was) !== JSON.stringify(now)) void reconcile();
+    if (!jsonEqual(cameraIds(running), all)) running.cameraOrder = [...all];
+    if (!jsonEqual(was, now)) void reconcile();
     applySettings(needsRestart);
     for (const w of cams.list()) {
       const b = before.get(w.id);
@@ -874,7 +886,7 @@ export function createProxy(initial: Loaded, opts: ProxyOptions = {}): Proxy {
     recordings: w.recordings.status(),
     // Where the camera is defined: config.json, or added in the Settings page (overrides.json).
     source: loaded.addedCameras.includes(w.id) ? ('added' as const) : ('config' as const),
-    credentials: credentialsOf(passwordSource(loaded, w.id), w.status.state()),
+    credentials: cameraCredentials(w.id),
   });
 
   // The health summary (spec 2026-10-03-health-summary-design): the host
@@ -1110,8 +1122,7 @@ export function createProxy(initial: Loaded, opts: ProxyOptions = {}): Proxy {
     if (!w) throw new Error(`${cam} is not running`);
     if (!w.cam().ftp.enabled) return 'skipped';
     const t = ftpTargetFor(cam)();
-    const f = await setupCameraFtp(w.client, t);
-    w.ftpWatch.note(f);
+    const f = await ftpSetup(cam, t);
     return verifyFtp('camera-ftp-setup', { ftp: f }, { server: t.server, port: t.port, tls: t.tls, stream: t.stream });
   };
   // The post-move sync (issue #311): after a move finished here, or a cancel
@@ -1305,7 +1316,7 @@ export function createProxy(initial: Loaded, opts: ProxyOptions = {}): Proxy {
     envFile: () => loaded.env.CAMPROXY_ENV_FILE || undefined,
     positions: { count: (cam) => listPositions(catalog, cam).length, remove: (cam) => deleteCameraPositions(catalog, cam) },
     trust: {
-      known: (cam) => (certs ? certs.state(cam).mode !== 'none' || certs.pin(cam) !== null || (existsSync(join(tlsDir, 'cameras')) && readdirSync(join(tlsDir, 'cameras')).some((f) => f.startsWith(`${cam}.`))) : false),
+      known: (cam) => (certs ? certs.state(cam).mode !== 'none' || certs.pin(cam) !== null || listDirSync(join(tlsDir, 'cameras')).some((f) => f.startsWith(`${cam}.`)) : false),
       forget: (cam, who) => certs?.forget(cam, who, 'removed'),
     },
     cameraFtp: {
@@ -1314,8 +1325,7 @@ export function createProxy(initial: Loaded, opts: ProxyOptions = {}): Proxy {
         return !!here && (await readCameraFtp(worker(cam).client)).server === here;
       },
       off: async (cam) => {
-        const w = worker(cam);
-        w.ftpWatch.note(await cameraFtpOff(w.client, ftpTargetFor(cam)()));
+        await ftpOff(cam);
       },
     },
     removeLeftovers,
@@ -1346,7 +1356,7 @@ export function createProxy(initial: Loaded, opts: ProxyOptions = {}): Proxy {
         camera: cam,
         protocol: c.protocol,
         state: w.status.state(),
-        credentials: credentialsOf(passwordSource(loaded, cam), w.status.state()),
+        credentials: cameraCredentials(cam),
         cert: c.protocol === 'https' ? (c.tlsName ? { ...certStateOf(cam), mode: 'public' as const, servername: c.tlsName } : certStateOf(cam)) : null,
         capabilities: w.capabilities(),
         stills: { enabled: c.stills.enabled, up: w.streamStatus().up },
@@ -1431,19 +1441,9 @@ export function createProxy(initial: Loaded, opts: ProxyOptions = {}): Proxy {
     // The camera's answer goes to the FTP check at once (#93).
     cameraFtp: {
       target: (cam) => ftpTargetFor(cam)(),
-      setup: async (cam, t) => {
-        const w = worker(cam);
-        const f = await setupCameraFtp(w.client, t);
-        w.ftpWatch.note(f);
-        return f;
-      },
+      setup: (cam, t) => ftpSetup(cam, t),
       test: (cam, t) => testCameraFtp(worker(cam).client, t),
-      off: async (cam) => {
-        const w = worker(cam);
-        const f = await cameraFtpOff(w.client, ftpTargetFor(w.id)());
-        w.ftpWatch.note(f);
-        return f;
-      },
+      off: ftpOff,
     },
     storage,
     audit,
@@ -1601,7 +1601,7 @@ export function createProxy(initial: Loaded, opts: ProxyOptions = {}): Proxy {
       await w.stopRecordings();
       await w.stop();
       cams.remove(w.id);
-      await go2rtc?.removeStream(w.id);
+      await go2rtc?.removeStream(w.id).catch((err: Error) => logger.warn({ cameraId: w.id, err: err.message }, 'go2rtc_remove_failed'));
     }
     applySettings(needsProcessRestart);
     const kept = cams.list();
@@ -1739,7 +1739,7 @@ export function createProxy(initial: Loaded, opts: ProxyOptions = {}): Proxy {
         }
       };
       expireOffers();
-      moveExpiry = setInterval(expireOffers, 60_000);
+      moveExpiry = setInterval(expireOffers, MINUTE);
       moveExpiry.unref();
       // Only with camsAdmin.url (the Pi: nothing until enrolled).
       void camsAdmin.apply();

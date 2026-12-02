@@ -1,7 +1,7 @@
 <script lang="ts">
   import { status, stats } from '../lib/state';
   import { pausedText, usageLine, usageRows } from '../lib/analytics';
-  import { agoText, daysUntilFullText, mbText } from '../lib/format';
+  import { agoText, daysUntilFullText, gbText, mbText } from '../lib/format';
   import { cameraStateText } from '../lib/maintenance';
   import { cacheFillText, downloadPathText, recordingsClass, recordingsLastText } from '../lib/recordings';
   import { cameraFtpText, clipTime, ftpAlerts } from '../lib/ftp';
@@ -25,7 +25,6 @@
   import { isActive } from '../lib/moves';
   import type { TlsView } from '../lib/tls';
 
-  const gb = (b: number) => `${(b / 1024 ** 3).toFixed(1)} GB`;
   const mb = mbText;
   const ago = (ts?: number | null) => agoText(ts);
 
@@ -197,13 +196,13 @@
       <div class="card" data-testid="card-storage">
         <h3>Storage</h3>
         <dl>
-          <dt>Stills</dt><dd>{gb($stats.disk.stills.bytes)}</dd>
+          <dt>Stills</dt><dd>{gbText($stats.disk.stills.bytes)}</dd>
           <dt>Previews</dt><dd>{mb($stats.disk.previews.bytes)}</dd>
-          <dt>Clips</dt><dd>{gb($stats.disk.clips.bytes)}</dd>
+          <dt>Clips</dt><dd>{gbText($stats.disk.clips.bytes)}</dd>
           <dt>Catalog</dt><dd>{mb($stats.disk.catalog.bytes)}</dd>
           <dt>Audit log</dt><dd>{mb($stats.disk.audit.bytes)}</dd>
-          <dt>Used / budget</dt><dd>{gb($stats.storage.used)} / {gb($stats.storage.budget)}</dd>
-          <dt>Disk free</dt><dd>{gb($stats.disk.free)} of {gb($stats.disk.size)}</dd>
+          <dt>Used / budget</dt><dd>{gbText($stats.storage.used)} / {gbText($stats.storage.budget)}</dd>
+          <dt>Disk free</dt><dd>{gbText($stats.disk.free)} of {gbText($stats.disk.size)}</dd>
           {#if health?.disk}<dt>Disk used</dt><dd class={bad('disk') ? 'bad' : ''} data-testid="storage-disk" title={`a problem from ${health.thresholds.diskPercent} % (health.diskPercent)`}>{health.disk.usedPercent.toFixed(1)} %</dd>{/if}
           <dt>Days until full</dt><dd data-testid="days-until-full">{daysUntilFullText($stats.storage.daysUntilFull)}</dd>
           <dt>Writing</dt><dd class={(health ? bad('storage') : $stats.storage.paused) ? 'bad' : 'ok'} data-testid="storage-writing">{$stats.storage.paused ? 'paused (disk full)' : 'on'}</dd>

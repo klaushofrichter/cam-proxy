@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fixed: a restart of the camera side no longer stops half way when go2rtc is down while a removed camera is dropped.
+- Fixed: Maintenance page: a slow power answer for the previously selected camera no longer overwrites the current camera's.
+
+- Internal cleanup (shared helpers, fewer duplicates); the cams-admin page polls pause while the tab is hidden.
+
+## v2026.11.30.1
+
 ## v2026.11.23.3
 
 - FTP: a clip refused while the disk is full (452), a repeated PASV, or a session that ends before its upload no longer leaves the camera's data connection and passive port open. Several cameras retrying every clip on a full disk no longer pile up idle connections.

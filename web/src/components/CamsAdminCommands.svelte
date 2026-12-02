@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { every } from '../lib/poll';
   import { api } from '../lib/api';
   import { agoText } from '../lib/format';
   import { actorLabel, changeLines, commandsBanner, entryGroups, unconfirmedText, tokenStateText, undoErrorText, widenErrorText, type ChangeItem, type CommandsView, type TokensView } from '../lib/cams-admin';
@@ -41,11 +42,7 @@
     }
     now = Date.now();
   };
-  onMount(() => {
-    void load();
-    const t = setInterval(() => void load(), 5000);
-    return () => clearInterval(t);
-  });
+  onMount(() => every(load, 5000));
 
   const toggle = (entry: string, on: boolean) => {
     chosen = on ? [...new Set([...chosen, entry])] : chosen.filter((e) => e !== entry);
