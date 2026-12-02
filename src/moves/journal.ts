@@ -1,4 +1,5 @@
-import { lstatSync, readdirSync, renameSync, rmSync } from 'fs';
+import { lstatSync, renameSync, rmSync } from 'fs';
+import { listDirSync } from '../fs-util';
 import { join, resolve, sep } from 'path';
 import { PrivateFileInvalid, readPrivateJson, writePrivateJson } from '../fleet/private-file';
 import type { AutoWaitReason } from './plan';
@@ -260,12 +261,7 @@ export class MoveJournal {
 
   // Every tombstone within its keep that carries a sync (the restart resumes the open ones).
   syncs(): { moveId: string; role: MoveRole; sync: MoveSyncRecord; endedAt: number }[] {
-    let names: string[];
-    try {
-      names = readdirSync(this.dir);
-    } catch {
-      return [];
-    }
+    const names = listDirSync(this.dir);
     const out: { moveId: string; role: MoveRole; sync: MoveSyncRecord; endedAt: number }[] = [];
     for (const n of names.sort()) {
       const m = /^(.+)\.(source|target)\.ended\.json$/.exec(n);
@@ -278,12 +274,7 @@ export class MoveJournal {
 
   // Tombstones older than their keep (7 days; RETURN_WAIT_MS), and chunk part folders (<id>.chunks/) of no record.
   sweep(): void {
-    let names: string[];
-    try {
-      names = readdirSync(this.dir);
-    } catch {
-      return;
-    }
+    const names = listDirSync(this.dir);
     for (const n of names) {
       const stone = /^(.+)\.(source|target)\.ended\.json$/.exec(n);
       if (stone && ID.test(stone[1])) {
@@ -355,12 +346,7 @@ export class MoveJournal {
   }
 
   all(): MoveRecord[] {
-    let names: string[];
-    try {
-      names = readdirSync(this.dir);
-    } catch {
-      return [];
-    }
+    const names = listDirSync(this.dir);
     const out: MoveRecord[] = [];
     // Records only: <id>.json files; the <id>.manifests/ folders (the source's
     // cached chunk manifests) and anything else are not records.

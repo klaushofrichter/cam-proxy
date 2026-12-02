@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { every } from '../lib/poll';
   import { api, ApiError } from '../lib/api';
   import { agoText } from '../lib/format';
   import { canEnroll, sinceOf, stateClass, stateText, type CamsAdminView } from '../lib/cams-admin';
@@ -33,11 +34,7 @@
     }
     now = Date.now();
   };
-  onMount(() => {
-    void load();
-    const t = setInterval(() => void load(), 5000);
-    return () => clearInterval(t);
-  });
+  onMount(() => every(load, 5000));
   const errText = (e: unknown, fallback: string) =>
     e instanceof ApiError && (e.body as { error?: unknown } | null)?.error === 'local_admin_only' ? `${fallback}: ${e.message}` : e instanceof ApiError && typeof e.body === 'object' && e.body && 'message' in e.body ? String((e.body as { message: unknown }).message) : fallback;
 

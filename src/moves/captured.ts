@@ -4,7 +4,7 @@ import { CAM_ID } from '../archive/paths';
 import type { Catalog } from '../catalog/db';
 import { MINUTE, utcDayParts, utcHhmm } from '../time-units';
 import { allChunkParts } from './chunk-parts';
-import { rowKey } from './import';
+import { relPath, rowKey } from './import';
 import type { ItemFilter } from './inventory';
 import type { MoveRecord } from './journal';
 import { landedFiles } from './purge';
@@ -91,9 +91,9 @@ export function capturedFilter(dataDir: string, cancelled: MoveRecord): ItemFilt
     file(rel) {
       if (landed.has(rel)) return false;
       const minute = minuteOf(rel);
-      if (minute !== null) return minute + MINUTE <= cap.at && isFile(join(dataDir, ...rel.split('/')));
+      if (minute !== null) return minute + MINUTE <= cap.at && isFile(relPath(dataDir, rel));
       try {
-        const st = lstatSync(join(dataDir, ...rel.split('/')));
+        const st = lstatSync(relPath(dataDir, rel));
         return st.isFile() && Math.floor(st.mtimeMs) <= cap.at;
       } catch {
         return false;
@@ -123,7 +123,7 @@ export function cancelMinuteFiles(dataDir: string, cancelled: MoveRecord): strin
   const landed = landedFiles(dataDir, cancelled.id);
   const out: string[] = [];
   for (const rel of [`stills/${cancelled.camera}/${day}/${hhmm}.pack`, `previews/${cancelled.camera}/${day}/${hhmm}.jpg`, `previews/${cancelled.camera}/${day}/${hhmm}.json`]) {
-    if (!landed.has(rel) && isFile(join(dataDir, ...rel.split('/')))) out.push(rel);
+    if (!landed.has(rel) && isFile(relPath(dataDir, rel))) out.push(rel);
   }
   return out;
 }

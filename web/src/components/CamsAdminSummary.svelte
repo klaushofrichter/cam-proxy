@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { every } from '../lib/poll';
   import { api } from '../lib/api';
   import { agoText } from '../lib/format';
   import { allowedText, commandsStateText, lastCommandText, sinceOf, stateClass, stateText, summaryWarnings, tokensCountText, type CamsAdminView, type CommandsView, type TokensView } from '../lib/cams-admin';
@@ -24,11 +25,7 @@
     }
     now = Date.now();
   };
-  onMount(() => {
-    void load();
-    const t = setInterval(() => void load(), 5000);
-    return () => clearInterval(t);
-  });
+  onMount(() => every(load, 5000));
   const since = $derived(view ? sinceOf(view) : null);
   const warnings = $derived(view ? summaryWarnings(view, cmds, tokens) : []);
   // The host links to cams-admin (http(s) only), in a new tab.

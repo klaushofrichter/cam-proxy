@@ -4,6 +4,7 @@ import { join } from 'path';
 import type { AuditLog } from '../audit/audit-log';
 import type { MoveFinishArgs, MoveReturnOpenArgs, MoveReturnStartArgs } from '../fleet/command-args';
 import type { Done, Handler } from '../fleet/commands';
+import { jsonEqual } from '../util/obj';
 import type { Storage } from '../storage';
 import { cancelMinuteFiles, capturedFilter } from './captured';
 import { removeChunkParts } from './chunk-parts';
@@ -12,7 +13,8 @@ import { failed, ok, zeros } from './done';
 import { listChunks, type InventoryDeps } from './inventory';
 import { moveEnded, type ChunkMeta, type MoveJournal, type MoveRecord, type MoveTombstone } from './journal';
 import { removeImported, removeLanded, removeReturned, type Purged } from './purge';
-import { keepDaysOf } from './retention';
+import { relPath } from './import';
+import { keepFields, nowOf, selfOf } from './side';
 import { FILE_KINDS, type MoveEvent, type MovePhaseName, type MovePlan } from './types';
 import type { MoveRetention } from './source';
 
@@ -78,7 +80,7 @@ const cancelMinute = (dataDir: string, c: MoveRecord): Purged => {
   const t = zeros();
   for (const rel of cancelMinuteFiles(dataDir, c)) {
     try {
-      const st = lstatSync(join(dataDir, ...rel.split('/')));
+      const st = lstatSync(relPath(dataDir, rel));
       if (!st.isFile()) continue;
       t.stills.files++;
       t.stills.bytes += st.size;
@@ -133,7 +135,7 @@ export class MoveReturns {
     // One return per cancelled move: another open one under another id is refused.
     if ((this.d.journal.all?.() ?? []).some((x) => x.id !== a.moveId && x.role === 'source' && x.returnOf === a.returnOf && !moveEnded(x.phase))) return failed('wrong_phase');
     const manifest = listChunks(this.d.inventory, cancelled.camera, [...FILE_KINDS], capturedFilter(this.d.inventory.dataDir, cancelled));
-    const now = this.now();
+    const now = nowOf(this.d);
     const r: MoveRecord = {
       v: 1, id: a.moveId, role: 'source', returnOf: a.returnOf, camera: cancelled.camera, phase: 'released', plan: null,
       peer: { proxyId: cancelled.peer.proxyId, name: cancelled.peer.name, ip: a.targetIp },
@@ -164,7 +166,7 @@ export class MoveReturns {
       // Copied already: copied again with its check (cams-admin may have missed the event).
       if (existing.phase === 'copied') this.d.emit({ kind: 'move.phase', moveId: existing.id, role: 'target', phase: 'copied', ok: true, ...(existing.check ? { check: existing.check } : {}) });
       if (existing.phase !== 'copying' && existing.phase !== 'failed') return ok();
-      const rekeyed = existing.token !== a.token || JSON.stringify(existing.peer) !== JSON.stringify(peer);
+      const rekeyed = existing.token !== a.token || !jsonEqual(existing.peer, peer);
       if (existing.phase === 'copying' && !rekeyed) {
         copy.start(a.moveId);
         return ok();
@@ -192,7 +194,7 @@ export class MoveReturns {
     if (!stone) return failed('unknown_move');
     // A cancel before the switch-over (no camera named), or one copied back already (another return of it).
     if (stone.phase !== 'cancelled' || !stone.camera || stone.returned) return failed('wrong_phase');
-    const now = this.now();
+    const now = nowOf(this.d);
     const r: MoveRecord = {
       v: 1, id: a.moveId, role: 'target', returnOf: a.returnOf, camera: stone.camera, phase: 'copying',
       plan: { ...RETURN_PLAN, kinds: [...RETURN_PLAN.kinds] }, peer, token: a.token, done: [...a.done],
@@ -217,7 +219,7 @@ export class MoveReturns {
       action: 'move-return', category: ['configuration'], type: ['change'], outcome: 'success',
       user: 'cams-admin', camera: r.camera,
       message: `Camera move ${r.id} (copy back of ${r.returnOf}, ${r.camera} from ${peer}): ${what}, copy only`,
-      details: { moveId: r.id, returnOf: r.returnOf, camera: r.camera, source: r.peer.proxyId, target: this.d.proxyId?.() || null, role: 'target', step: 'start', done: r.done?.length ?? 0 },
+      details: { moveId: r.id, returnOf: r.returnOf, camera: r.camera, source: r.peer.proxyId, target: selfOf(this.d), role: 'target', step: 'start', done: r.done?.length ?? 0 },
     });
   }
 
@@ -230,7 +232,7 @@ export class MoveReturns {
     const stone = this.d.journal.ended?.(a.moveId, a.role) ?? null;
     if (stone) {
       if (stone.phase !== 'finished') return failed('wrong_phase');
-      this.d.emit({ kind: 'move.phase', moveId: a.moveId, role: a.role, phase: 'finished', ok: true, ...this.keep() });
+      this.d.emit({ kind: 'move.phase', moveId: a.moveId, role: a.role, phase: 'finished', ok: true, ...keepFields(this.d) });
       return ok({ deleted: stone.deleted ?? zeros() });
     }
     const r = this.d.journal.load(a.moveId);
@@ -273,11 +275,11 @@ export class MoveReturns {
       this.d.journal.bury?.({ moveId: c.id, role: 'target', phase: 'cancelled' });
       this.d.journal.remove?.(c.id);
     }
-    const now = this.now();
+    const now = nowOf(this.d);
     r.phase = 'finished';
     r.endedAt ??= now;
     this.d.journal.save(r);
-    this.d.emit({ kind: 'move.phase', moveId: r.id, role: 'source', phase: 'finished', ok: true, ...this.keep() });
+    this.d.emit({ kind: 'move.phase', moveId: r.id, role: 'source', phase: 'finished', ok: true, ...keepFields(this.d) });
     this.finishAudit(r, 'source', abandoned, deleted, kept);
     this.d.journal.bury?.({ moveId: r.id, role: 'source', phase: 'finished', deleted, kept });
     this.d.journal.remove?.(r.id);
@@ -299,8 +301,8 @@ export class MoveReturns {
     const dataDir = this.d.inventory.dataDir;
     removeMoveParts(dataDir, fresh.id, fresh.camera);
     delete fresh.token;
-    fresh.endedAt ??= this.now();
-    this.phase(fresh, 'finished', this.keep());
+    fresh.endedAt ??= nowOf(this.d);
+    this.phase(fresh, 'finished', keepFields(this.d));
     this.finishAudit(fresh, 'target', abandoned, zeros(), zeros());
     removeLanded(dataDir, fresh.id);
     removeChunkParts(dataDir, fresh.id);
@@ -326,16 +328,12 @@ export class MoveReturns {
       message: `Camera move ${r.id} (copy back of ${r.returnOf}, ${r.camera} ${role === 'source' ? 'to' : 'from'} ${peer}): ${what}`,
       details: {
         moveId: r.id, returnOf: r.returnOf, camera: r.camera, role, step: 'finish', abandoned,
-        source: role === 'source' ? this.d.proxyId?.() || null : r.peer.proxyId, target: role === 'source' ? r.peer.proxyId : this.d.proxyId?.() || null,
+        source: role === 'source' ? selfOf(this.d) : r.peer.proxyId, target: role === 'source' ? r.peer.proxyId : selfOf(this.d),
         deleted, kept,
       },
     });
   }
 
-  private keep(): { keepDays?: number } {
-    const r = this.d.retention?.();
-    return r ? { keepDays: keepDaysOf(r) } : {};
-  }
 
   // At process start: the copier of every return target here still copying
   // (MoveTarget.resume leaves them out: no switch-over to run).
@@ -359,12 +357,9 @@ export class MoveReturns {
       action: 'move-return', category: ['configuration'], type: ['change'], outcome: 'success',
       user: 'cams-admin', camera: r.camera,
       message: `Camera move ${r.id} (copy back of ${cancelled.id}, ${r.camera} to ${peer}): opened, ${t.chunks} chunks, ${t.bytes} bytes${rekeyed ? ', with a new move token' : ''}`,
-      details: { moveId: r.id, returnOf: cancelled.id, camera: r.camera, source: this.d.proxyId?.() || null, target: r.peer.proxyId, role: 'source', step: 'open', ...t, rekeyed },
+      details: { moveId: r.id, returnOf: cancelled.id, camera: r.camera, source: selfOf(this.d), target: r.peer.proxyId, role: 'source', step: 'open', ...t, rekeyed },
     });
     return ok(t);
   }
 
-  private now(): number {
-    return (this.d.now ?? Date.now)();
-  }
 }

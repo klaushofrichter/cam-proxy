@@ -20,12 +20,13 @@ import { mergeOutcome, OUTCOME_REFUSED, outcomeOf, type ChunkKeep, type MoveOutc
 import { moveSourceClient, sourceGet, sourceOf } from './evaluate';
 import { chunkTotals, moveEnded, SWITCH_STEPS, type MoveJournal, type MoveRecord, type MoveTombstone, type SwitchStep } from './journal';
 import { OFFER_EXPIRY_MS, type MoveRetention } from './source';
-import { keepDaysOf } from './retention';
+import { keepFields, nowOf, selfOf } from './side';
 import { removeLanded, type Purged } from './purge';
 import { unseal } from './seal';
 import { logger } from '../log';
 import type { MoveCheck, MoveCopied, MoveEvent, MovePhaseName, MovePlan, SettingsMap, SettingsProposal, Space } from './types';
 import { sleep, within } from '../async';
+import { MINUTE } from '../time-units';
 
 // The target side of a camera move from move.start on (camera-move plan Task 8,
 // S §9.1, §9.3, §10.1, P1, P12): move.start makes the move's X25519 pair and
@@ -96,8 +97,8 @@ export interface TargetDeps {
 const ATTEMPTS = 5;
 const RETRY_MS = 2000;
 const RETRY_CAP_MS = 30_000;
-const NOT_READY_MS = 30 * 60_000; // an offer not approved in 30 minutes expires (S §7)
-const EVENT_WAIT_MS = 10 * 60_000; // a camera event longer than this: the cert step gives up
+const NOT_READY_MS = 30 * MINUTE; // an offer not approved in 30 minutes expires (S §7)
+const EVENT_WAIT_MS = 10 * MINUTE; // a camera event longer than this: the cert step gives up
 // The host limits move.start may set (plan.space retention), each at most the target's own proposal.
 const TARGET_SETTINGS: readonly string[] = ['storage.maxBytes', 'profile.storageGB', 'ftp.maxGB', 'stills.maxGB', 'previews.maxGB'];
 const DONE_MAX = 512;
@@ -174,9 +175,6 @@ export class MoveTarget {
 
   constructor(private readonly d: TargetDeps) {}
 
-  private self(): string | null {
-    return this.d.proxyId?.() || null;
-  }
 
   private target(id: string): MoveRecord | null {
     const r = this.d.journal.load(id);
@@ -184,7 +182,7 @@ export class MoveTarget {
   }
 
   private details(r: MoveRecord, extra: Record<string, unknown>): Record<string, unknown> {
-    return { moveId: r.id, camera: r.camera, source: r.peer.proxyId, target: this.self(), role: 'target', ...extra };
+    return { moveId: r.id, camera: r.camera, source: r.peer.proxyId, target: selfOf(this.d), role: 'target', ...extra };
   }
 
   private switchAudit(r: MoveRecord, step: SwitchStep | 'start', outcome: 'ok' | 'failed' | 'skipped', message: string, extra: Record<string, unknown> = {}): void {
@@ -295,7 +293,7 @@ export class MoveTarget {
     fresh.plan = a.plan;
     // The settings at approval win over those of the offer (bounded to the camera node by the args check).
     fresh.settings = a.settings;
-    fresh.approvedAt = this.now();
+    fresh.approvedAt = nowOf(this.d);
     fresh.budgetS = a.plan.budgetS;
     // B34: what cams-admin already knows as done; the newest are last.
     fresh.done = a.done.slice(-DONE_MAX);
@@ -335,10 +333,10 @@ export class MoveTarget {
     const fresh = this.target(r.id) ?? r;
     this.d.stageLeaf(fresh.camera, null);
     this.dropKeys(fresh);
-    fresh.endedAt ??= this.now();
+    fresh.endedAt ??= nowOf(this.d);
     const totals = this.totals(fresh);
     // The end in the journal first (a restart in between does not resume it), then the event.
-    this.setPhase(fresh, 'finished', this.keep());
+    this.setPhase(fresh, 'finished', keepFields(this.d));
     this.d.audit.write({
       action: 'move-done', category: ['configuration'], type: ['change'], outcome: 'success',
       user: 'cams-admin', camera: fresh.camera,
@@ -443,12 +441,12 @@ export class MoveTarget {
       // The high water while the camera still runs here, journalled with the cancel (before its node leaves).
       // Busy from this save on (ruling 10): no offer passes while the camera stops here.
       if (fresh.switchedOver) {
-        fresh.captured ??= end.captured?.(fresh.camera, this.now());
+        fresh.captured ??= end.captured?.(fresh.camera, nowOf(this.d));
         fresh.returnPending = true;
       }
       fresh.copied = copied;
       fresh.phase = 'cancelled';
-      fresh.endedAt = this.now();
+      fresh.endedAt = nowOf(this.d);
       this.d.journal.save(fresh);
     }
     this.d.stageLeaf(fresh.camera, null);
@@ -492,12 +490,12 @@ export class MoveTarget {
     const from = r.cancelledFrom ?? r.phase;
     const keep = r.switchedOver === true && !reason;
     this.dropKeys(r);
-    r.endedAt ??= this.now();
+    r.endedAt ??= nowOf(this.d);
     if (keep) {
       r.returnPending = true;
       r.cancelClosed = true;
     }
-    this.setPhase(r, 'cancelled', { ...this.keep(), ...(keep ? { returnPending: true } : {}) });
+    this.setPhase(r, 'cancelled', { ...keepFields(this.d), ...(keep ? { returnPending: true } : {}) });
     const peer = r.peer.name || r.peer.proxyId;
     const content = entry === 'untouched' ? '' : keep ? `, its content copied back to ${peer} next` : `, copied content ${copied === 'delete' ? 'deleted' : 'left to age out'}`;
     this.d.audit.write({
@@ -532,14 +530,10 @@ export class MoveTarget {
     if (phase === 'failed') this.d.emit({ kind: 'move.phase', moveId: id, role: 'target', phase: 'failed', ok: false, code: code ?? 'internal' });
     else {
       const pending = phase === 'cancelled' && this.target(id)?.returnPending === true;
-      this.d.emit({ kind: 'move.phase', moveId: id, role: 'target', phase, ok: true, ...this.keep(), ...(pending ? { returnPending: true } : {}) });
+      this.d.emit({ kind: 'move.phase', moveId: id, role: 'target', phase, ok: true, ...keepFields(this.d), ...(pending ? { returnPending: true } : {}) });
     }
   }
 
-  private keep(): { keepDays?: number } {
-    const r = this.d.retention?.();
-    return r ? { keepDays: keepDaysOf(r) } : {};
-  }
 
   // Offers never approved (final review 5): an opened move with no move.start
   // OFFER_EXPIRY_MS after the offer closes here (nothing was taken over),
@@ -563,7 +557,7 @@ export class MoveTarget {
   expireOffers(): void {
     let open: MoveRecord[];
     try {
-      open = (this.d.journal.all?.() ?? this.d.journal.active()).filter((r) => r.role === 'target' && r.phase === 'opened' && !r.plan && this.now() - r.startedAt > OFFER_EXPIRY_MS);
+      open = (this.d.journal.all?.() ?? this.d.journal.active()).filter((r) => r.role === 'target' && r.phase === 'opened' && !r.plan && nowOf(this.d) - r.startedAt > OFFER_EXPIRY_MS);
     } catch {
       return;
     }
@@ -576,9 +570,6 @@ export class MoveTarget {
     delete r.token;
   }
 
-  private now(): number {
-    return (this.d.now ?? Date.now)();
-  }
 
   // What the copy did, for move-done: chunks of the manifest by state (not
   // ended: abandoned), files and the bytes verified, the time since the start.
@@ -591,7 +582,7 @@ export class MoveTarget {
       else chunks.abandoned++;
     }
     const { bytes, ...files } = chunkTotals(Object.values(r.chunks));
-    return { chunks, files, bytes, durationS: Math.max(0, Math.round(((r.endedAt ?? this.now()) - r.startedAt) / 1000)) };
+    return { chunks, files, bytes, durationS: Math.max(0, Math.round(((r.endedAt ?? nowOf(this.d)) - r.startedAt) / 1000)) };
   }
 
   // The runner of one move, once (a second call while it runs does nothing).
