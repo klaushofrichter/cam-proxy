@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v2026.12.01.1
+
 - Fixed: a restart of the camera side no longer stops half way when go2rtc is down while a removed camera is dropped.
 - Fixed: Maintenance page: a slow power answer for the previously selected camera no longer overwrites the current camera's.
 
