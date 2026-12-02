@@ -8,6 +8,7 @@
   import { maintenancePoll, powerCycleDisabled, powerCycleFailText, powerWhyText, powerCycleMessage, powerResultText, readHealth, rebootEndText, waitForNewProxy, type PowerView } from '../lib/maintenance';
   import { refresh, refreshTick, status } from '../lib/state';
   import { clearMatches, clearMessage } from '../lib/archive';
+  import { latestOnly } from '../lib/latest';
   import { actionPath, blockOf, pickCamera, cameraIds, powerPath, selectedCamera } from '../lib/cameras';
   import { pendingRestarts, reloadAfterRestart, restartCamera, restartProxyServices, PROXY_PROCESS_RESTART, type PendingSetting } from '../lib/restarts';
   import { lockedWhy, rights } from '../lib/rights';
@@ -89,13 +90,17 @@
   // last answer (spec 2026-11-07-poe-switches-design, "Asking from a proxy").
   let power = $state<PowerView | null>(null);
   const powerAt = $derived(powerPath($status, $selectedCamera));
+  const nextPower = latestOnly();
   const loadPower = async () => {
     const path = powerAt;
     if (!path) return;
+    // A slow answer for a camera or refresh we have left must not overwrite the newer one.
+    const current = nextPower();
     try {
-      power = await api<PowerView>('GET', path);
+      const v = await api<PowerView>('GET', path);
+      if (current()) power = v;
     } catch {
-      power = null;
+      if (current()) power = null;
     }
   };
   // Read when the camera changes and with the top bar's Refresh.

@@ -1601,7 +1601,7 @@ export function createProxy(initial: Loaded, opts: ProxyOptions = {}): Proxy {
       await w.stopRecordings();
       await w.stop();
       cams.remove(w.id);
-      await go2rtc?.removeStream(w.id);
+      await go2rtc?.removeStream(w.id).catch((err: Error) => logger.warn({ cameraId: w.id, err: err.message }, 'go2rtc_remove_failed'));
     }
     applySettings(needsProcessRestart);
     const kept = cams.list();
