@@ -1,3 +1,4 @@
+import { nowOf } from './side';
 import type { AuditLog } from '../audit/audit-log';
 import { InventoryBusyError, InventoryStoppingError, type InventoryReport, type InventoryRunner } from '../inventory/runner';
 import { errorMessage, logger } from '../log';
@@ -74,9 +75,6 @@ export class MoveSync {
 
   constructor(private readonly d: MoveSyncDeps) {}
 
-  private now(): number {
-    return (this.d.now ?? Date.now)();
-  }
 
   private t<K extends keyof NonNullable<MoveSyncDeps['timing']>>(k: K, dflt: number): number {
     return this.d.timing?.[k] ?? dflt;
@@ -84,20 +82,20 @@ export class MoveSync {
 
   // The receiving proxy: its move finished (the tombstone is written).
   finished(moveId: string, camera: string): void {
-    this.request(moveId, 'target', camera, 'finished', this.now(), false);
+    this.request(moveId, 'target', camera, 'finished', nowOf(this.d), false);
   }
 
   // The original proxy: a cancel past the switch-over closed, the camera runs
   // here again; it waits for the copy back (returned()) or its grace.
   cancelled(moveId: string, camera: string): void {
-    this.request(moveId, 'source', camera, 'cancelled', this.now() + this.t('returnGraceMs', SYNC_RETURN_GRACE_MS), true);
+    this.request(moveId, 'source', camera, 'cancelled', nowOf(this.d) + this.t('returnGraceMs', SYNC_RETURN_GRACE_MS), true);
   }
 
   // The copy back of a cancelled move finished here: its sync is due now.
   returned(moveId: string): void {
     const s = this.d.journal.ended(moveId, 'source')?.sync;
     if (!s || s.state !== 'pending') return;
-    const next: MoveSyncRecord = { ...s, dueAt: this.now() };
+    const next: MoveSyncRecord = { ...s, dueAt: nowOf(this.d) };
     delete next.waitReturn;
     this.save(moveId, 'source', next);
     this.schedule(moveId, 'source', next.dueAt);
@@ -107,7 +105,7 @@ export class MoveSync {
     try {
       const stone = this.d.journal.ended(moveId, role);
       if (!stone || stone.sync) return;
-      const s: MoveSyncRecord = { state: 'pending', trigger, camera, requestedAt: this.now(), dueAt, ...(waitReturn ? { waitReturn: true } : {}), attempts: 0 };
+      const s: MoveSyncRecord = { state: 'pending', trigger, camera, requestedAt: nowOf(this.d), dueAt, ...(waitReturn ? { waitReturn: true } : {}), attempts: 0 };
       if (!this.d.journal.setSync(moveId, role, s)) return;
       this.schedule(moveId, role, dueAt);
     } catch (err) {
@@ -161,7 +159,7 @@ export class MoveSync {
       this.timers.delete(key);
       // One sync at a time, in the order they come due.
       this.chain = this.chain.then(() => this.process(moveId, role)).catch((err) => logger.warn({ moveId, err: errorMessage(err) }, 'move_sync_failed'));
-    }, Math.max(0, at - this.now()));
+    }, Math.max(0, at - nowOf(this.d)));
     timer.unref();
     this.timers.set(key, timer);
   }
@@ -175,7 +173,7 @@ export class MoveSync {
     if (this.stopped) return;
     let s = this.d.journal.ended(moveId, role)?.sync;
     if (!s || ENDED.has(s.state)) return;
-    const now = this.now();
+    const now = nowOf(this.d);
     if (s.waitReturn) {
       if (now < s.dueAt) return this.schedule(moveId, role, s.dueAt);
       if (this.returnOpen(moveId)) return this.schedule(moveId, role, now + this.t('returnPollMs', SYNC_RETURN_POLL_MS));
@@ -291,7 +289,7 @@ export class MoveSync {
   }
 
   private retry(moveId: string, role: MoveRole, s: MoveSyncRecord, reason: string): void {
-    const now = this.now();
+    const now = nowOf(this.d);
     if (now - (s.since ?? now) >= this.t('giveUpMs', SYNC_GIVE_UP_MS)) return this.end(moveId, role, s, 'gave-up', reason);
     const delay = Math.min(this.t('retryMs', SYNC_RETRY_MS) * 2 ** Math.min(s.attempts - 1, 20), this.t('retryCapMs', SYNC_RETRY_CAP_MS));
     const next: MoveSyncRecord = { ...s, state: 'pending', dueAt: now + delay, error: reason.slice(0, 200) };
@@ -301,7 +299,7 @@ export class MoveSync {
   }
 
   private end(moveId: string, role: MoveRole, s: MoveSyncRecord, state: 'done' | 'failed' | 'gave-up', error?: string): void {
-    const fin: MoveSyncRecord = { ...s, state, finishedAt: this.now() };
+    const fin: MoveSyncRecord = { ...s, state, finishedAt: nowOf(this.d) };
     delete fin.waitReturn;
     if (error) fin.error = error.slice(0, 200);
     else delete fin.error;
@@ -322,7 +320,7 @@ export class MoveSync {
       });
       return;
     }
-    const durationS = Math.max(0, Math.round(((s.finishedAt ?? this.now()) - (s.startedAt ?? s.requestedAt)) / 1000));
+    const durationS = Math.max(0, Math.round(((s.finishedAt ?? nowOf(this.d)) - (s.startedAt ?? s.requestedAt)) / 1000));
     if (step === 'give-up') {
       this.d.audit.write({
         action: 'move-sync', category: ['configuration'], type: ['end'], outcome: 'failure', user: 'system', camera: s.camera,

@@ -1,4 +1,5 @@
 import { relOk } from './import';
+import { isObj } from '../util/obj';
 import { KIND_FOLDERS, parseChunkId } from './inventory';
 import type { MoveRecord } from './journal';
 import type { KeepList, MoveCheck, MoveKind } from './types';
@@ -131,7 +132,6 @@ export function outcomeOf(r: Pick<MoveRecord, 'manifest' | 'chunks'>, perChunk: 
   return out;
 }
 
-const plain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const chunkKind = (id: string): MoveKind | null => {
   try {
     return parseChunkId(id).kind;
@@ -145,7 +145,7 @@ const count = (n: unknown) => Number.isSafeInteger(n) && (n as number) >= 0;
 // shape; paths outside the camera's folders of the chunk's kind are dropped
 // (they can only ever make the source keep more, never delete more).
 export function parseOutcome(cam: string, body: unknown): MoveOutcome | null {
-  if (!plain(body) || !plain(body.keep)) return null;
+  if (!isObj(body) || !isObj(body.keep)) return null;
   for (const k of Object.keys(body)) if (!['keep', 'missing', 'copied'].includes(k)) return null;
   const keep: KeepList = {};
   for (const [id, v] of Object.entries(body.keep)) {
@@ -161,10 +161,10 @@ export function parseOutcome(cam: string, body: unknown): MoveOutcome | null {
     out.missing = [...new Set((body.missing as string[]).filter((p) => relOk(cam, p, KIND_FOLDERS.archive)))];
   }
   if (body.copied !== undefined) {
-    if (!plain(body.copied)) return null;
+    if (!isObj(body.copied)) return null;
     const copied: Record<string, ChunkListing> = {};
     for (const [id, v] of Object.entries(body.copied)) {
-      if (chunkKind(id) !== 'archive' || !plain(v) || !count(v.files) || !count(v.bytes) || !count(v.rows)) return null;
+      if (chunkKind(id) !== 'archive' || !isObj(v) || !count(v.files) || !count(v.bytes) || !count(v.rows)) return null;
       copied[id] = { files: v.files as number, bytes: v.bytes as number, rows: v.rows as number };
     }
     out.copied = copied;

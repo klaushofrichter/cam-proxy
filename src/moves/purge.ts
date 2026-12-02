@@ -10,7 +10,7 @@ import { logger } from '../log';
 import type { Storage } from '../storage';
 import { allChunkParts } from './chunk-parts';
 import { zeros } from './done';
-import { relOk, rowKey } from './import';
+import { relOk, relPath, rowKey } from './import';
 import { cameraItems, chunkDay, CONTENT_FOLDERS, listChunks, type ItemFilter } from './inventory';
 import { isMoveId, type MoveRecord } from './journal';
 import type { FileKind, KeepList } from './types';
@@ -36,6 +36,13 @@ const FOLDERS: Record<FileKind, string[]> = { stills: ['stills', 'previews'], cl
 const UNCOUNTED_FOLDERS = ['recordings'];
 
 // Regular files below a folder (links are not followed: removed, counted as a file).
+// The absolute paths a keep list names for the camera.
+function keepSet(keep: KeepList | null | undefined, cam: string, abs: (rel: string) => string): Set<string> {
+  const out = new Set<string>();
+  for (const v of Object.values(keep ?? {})) if (Array.isArray(v)) for (const p of v) if (relOk(cam, p)) out.add(abs(p));
+  return out;
+}
+
 function filesIn(dir: string): { path: string; bytes: number }[] {
   const out: { path: string; bytes: number }[] = [];
   if (!existsSync(dir)) return out;
@@ -102,9 +109,8 @@ export function purgeExcept(d: PurgeDeps, cam: string, o: PurgeExcept): { delete
   const kept = zeros();
   // Item paths are resolved (inventory.ts); so are these.
   const root = resolve(d.dataDir);
-  const abs = (rel: string) => join(root, ...rel.split('/'));
-  const keepFiles = new Set<string>();
-  for (const v of Object.values(o.keep ?? {})) if (Array.isArray(v)) for (const p of v) if (relOk(cam, p)) keepFiles.add(abs(p));
+  const abs = (rel: string) => relPath(root, rel);
+  const keepFiles = keepSet(o.keep, cam, abs);
   const missing = new Set([...(o.missing ?? [])].filter((p) => relOk(cam, p, FOLDERS.archive)).map(abs));
   const keepIds: Record<'clips' | 'events' | 'still_checks' | 'archive', number[]> = { clips: [], events: [], still_checks: [], archive: [] };
   const notes: { id: number; reason: NonNullable<ArchiveMoveNote['reason']> }[] = [];
@@ -250,7 +256,7 @@ export function removeImported(d: { catalog: Pick<Catalog, 'db'>; dataDir: strin
   const kept = zeros();
   const inside = (p: unknown, folder: string): p is string => typeof p === 'string' && p.startsWith(join(d.dataDir, folder, cam) + sep) && !p.split(sep).includes('..');
   const files = new Map<string, FileKind>();
-  for (const rel of landedFiles(d.dataDir, r.id)) if (relOk(cam, rel, LANDED_FOLDERS)) files.set(join(d.dataDir, ...rel.split('/')), FOLDER_KIND[rel.split('/')[0]]);
+  for (const rel of landedFiles(d.dataDir, r.id)) if (relOk(cam, rel, LANDED_FOLDERS)) files.set(relPath(d.dataDir, rel), FOLDER_KIND[rel.split('/')[0]]);
   const ids: RowIds = { events: [], analyses: [], clips: [], still_checks: [], archive: [] };
   const db = d.catalog.db;
   const KEY_SQL: Record<keyof typeof ids, string> = {
@@ -363,9 +369,8 @@ export function removeReturned(d: { catalog: Pick<Catalog, 'db'>; dataDir: strin
   const deleted = zeros();
   const kept = zeros();
   const root = resolve(d.dataDir);
-  const abs = (rel: string) => join(root, ...rel.split('/'));
-  const keepFiles = new Set<string>();
-  for (const v of Object.values(r.keep ?? {})) if (Array.isArray(v)) for (const p of v) if (relOk(cam, p)) keepFiles.add(abs(p));
+  const abs = (rel: string) => relPath(root, rel);
+  const keepFiles = keepSet(r.keep, cam, abs);
   const listed = new Set((r.manifest ?? []).map((c) => c.id));
   // Only chunks the original fetched (review M1): a report (or a forged one)
   // never deletes items of a chunk the original did not even list.

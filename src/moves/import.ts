@@ -66,12 +66,15 @@ export function relOk(cam: string, rel: unknown, folders: readonly string[] = CO
   return parts.length >= 3 && folders.includes(parts[0]) && parts[1] === cam && parts.every((s) => SEGMENT.test(s) && s !== '.' && s !== '..');
 }
 
+// A dataDir-relative posix path under `base`.
+export const relPath = (base: string, rel: string): string => join(base, ...rel.split('/'));
+
 export const isStaged = (rel: string): boolean => STAGED_FOLDERS.includes(rel.split('/')[0]);
 
 // Where a copied file lies until its rows are imported: the staging folder for
 // id-named files, else its own path.
 export function landingPath(d: Pick<ImportDeps, 'dataDir' | 'staging'>, rel: string): string {
-  return isStaged(rel) ? join(d.staging, ...rel.split('/')) : join(d.dataDir, ...rel.split('/'));
+  return relPath(isStaged(rel) ? d.staging : d.dataDir, rel);
 }
 
 const isValue = (v: unknown): v is string | number | null => v === null || typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v));

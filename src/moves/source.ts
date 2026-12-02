@@ -2,7 +2,7 @@ import type { MoveSync } from './sync';
 import type { AuditLog } from '../audit/audit-log';
 import { activeCameraIds } from '../config/cameras';
 import type { CameraNode, Config } from '../config/defaults';
-import { keepDaysOf } from './retention';
+import { keepFields, nowOf, selfOf } from './side';
 import { applyOverrides, planUnset, removeOverride, writeOverridesFile, type Loaded } from '../config/load';
 import { planProblem, type MoveAnswerArgs, type MoveBeginArgs, type MoveCancelArgs, type MoveFinishArgs, type MoveGoArgs, type MoveOpenArgs, type MoveReleaseArgs, type MoveSummaryArgs, type MoveTargetsArgs } from '../fleet/command-args';
 import type { Done, Handler } from '../fleet/commands';
@@ -15,7 +15,7 @@ import type { Purged, purgeExcept } from './purge';
 import { moveDetail } from './detail';
 import { failed, ok, samePlan, zeros } from './done';
 import type { MoveActor, MoveAnswer, MoveBounds, MoveCameraConnection, MoveCopied, MoveEvent, MoveKind, MovePlan, MoveSummary, Settings } from './types';
-import { HOUR } from '../time-units';
+import { HOUR, MINUTE } from '../time-units';
 import { listPositions } from '../catalog/ptz-positions';
 import { leftoverItems, type EnvCleanup, type MoveLeftovers } from './leftovers';
 import { jsonEqual } from '../util/obj';
@@ -146,10 +146,10 @@ class StepFailed extends Error {
   }
 }
 const RETRY_MS = 2000;
-const RETRY_CAP_MS = 5 * 60_000;
-const KEEP_MS = 30 * 60_000; // an offer not approved within 30 minutes expires (S §7)
+const RETRY_CAP_MS = 5 * MINUTE;
+const KEEP_MS = 30 * MINUTE; // an offer not approved within 30 minutes expires (S §7)
 // An opened move with no approval after that and 5 minutes slack closes here on its own (final review 5).
-export const OFFER_EXPIRY_MS = KEEP_MS + 5 * 60_000;
+export const OFFER_EXPIRY_MS = KEEP_MS + 5 * MINUTE;
 const KEEP_MAX = 32;
 // move.summary's answer is kept that long: summarize walks every still of the camera (~55k on the mini PC).
 export const SUMMARY_CACHE_MS = 30_000;
@@ -201,15 +201,16 @@ export function approveProblem(plan: unknown, summary: MoveSummary, answer: Move
   for (const [k, v] of Object.entries(proposed)) if (given[k] !== v) return 'plan.targetSettings';
   const restEntries = Object.entries(given).filter(([k]) => !Object.hasOwn(proposed, k));
   const ts = restEntries.length ? Object.fromEntries(restEntries) : null;
-  if (!p.transfer) return ts === null ? null : 'plan.targetSettings';
+  const restOk = ts === null ? null : 'plan.targetSettings';
+  if (!p.transfer) return restOk;
   const space = answer.space;
   if (!space || space.fits) {
     if (p.space !== 'all') return 'plan.space';
-    return ts === null ? null : 'plan.targetSettings';
+    return restOk;
   }
   if (p.space === 'all') return 'plan.space';
   if (p.space === 'omit' && p.kinds.reduce((n, k) => n + (k === 'ptz' ? 0 : summary[k].bytes), 0) > space.available) return 'plan.kinds';
-  if (p.space !== 'retention') return ts === null ? null : 'plan.targetSettings';
+  if (p.space !== 'retention') return restOk;
   const proposal = space.retentionProposal;
   if (!proposal) return 'plan.space';
   if (!ts) return 'plan.targetSettings';
@@ -233,15 +234,14 @@ export class MoveSource {
 
   constructor(private readonly d: SourceDeps) {}
 
-  private now(): number {
-    return (this.d.now ?? Date.now)();
-  }
-  private self(): string | null {
-    return this.d.proxyId?.() || null;
+
+  // The ids every audit detail of a move carries.
+  private ids(r: MoveRecord): { moveId: string; camera: string; source: string | null; target: string; role: 'source' } {
+    return { moveId: r.id, camera: r.camera, source: selfOf(this.d), target: r.peer.proxyId, role: 'source' };
   }
 
   private prune(): void {
-    const t = this.now();
+    const t = nowOf(this.d);
     for (const m of [this.pending, this.targets] as Map<string, { at: number }>[]) {
       for (const [k, v] of m) if (t - v.at > KEEP_MS) m.delete(k);
       while (m.size > KEEP_MAX) m.delete(m.keys().next().value as string);
@@ -301,12 +301,12 @@ export class MoveSource {
 
   private phaseEvent(r: MoveRecord, who?: Asker): void {
     if (r.phase === 'failed') return;
-    this.d.emit({ kind: 'move.phase', moveId: r.id, role: 'source', phase: r.phase, ok: true, ...(r.phase === 'finished' || r.phase === 'cancelled' ? this.keep() : {}) });
+    this.d.emit({ kind: 'move.phase', moveId: r.id, role: 'source', phase: r.phase, ok: true, ...(r.phase === 'finished' || r.phase === 'cancelled' ? keepFields(this.d) : {}) });
     this.d.audit.write({
       action: 'move-phase', category: ['configuration'], type: ['change'], outcome: 'success',
       user: who?.user ?? 'cams-admin', camera: r.camera,
       message: `Camera move ${r.id} (${r.camera} to ${r.peer.name || r.peer.proxyId}): ${r.phase}`,
-      details: { moveId: r.id, camera: r.camera, source: this.self(), target: r.peer.proxyId, role: 'source', phase: r.phase },
+      details: { ...this.ids(r), phase: r.phase },
     });
   }
 
@@ -314,7 +314,7 @@ export class MoveSource {
   startTargets(cam: string): { requestId: string } {
     this.prune();
     const requestId = newId('rq_');
-    this.targets.set(requestId, { camera: cam, at: this.now(), targets: null });
+    this.targets.set(requestId, { camera: cam, at: nowOf(this.d), targets: null });
     this.d.emit({ kind: 'move.targets', requestId, camera: cam });
     return { requestId };
   }
@@ -329,7 +329,7 @@ export class MoveSource {
     this.prune();
     const node = this.d.running().cameras[cam];
     const requestId = newId('rq_');
-    const p: Pending = { requestId, camera: cam, target, actor: who.actor, summary: this.summaryOf(cam, true), settings: settingsOf(node), connection: connectionOf(node), at: this.now(), targetName: this.targetName(target), bounds };
+    const p: Pending = { requestId, camera: cam, target, actor: who.actor, summary: this.summaryOf(cam, true), settings: settingsOf(node), connection: connectionOf(node), at: nowOf(this.d), targetName: this.targetName(target), bounds };
     this.pending.set(requestId, p);
     this.d.emit({ kind: 'move.request', requestId, camera: p.connection, target, actor: p.actor, summary: p.summary, settings: p.settings, bounds });
     const bytes = Object.values(p.summary).reduce((n, k) => n + k.bytes, 0);
@@ -337,7 +337,7 @@ export class MoveSource {
       action: 'move-request', category: ['configuration'], type: ['creation'], outcome: 'success',
       user: who.user, ip: who.ip, userAgent: who.userAgent, camera: cam,
       message: `Camera move requested: ${cam} to ${p.targetName ?? target} by ${who.actor.label}`,
-      details: { requestId, camera: cam, source: this.self(), target, targetName: p.targetName ?? null, origin: who.actor.origin, label: who.actor.label, bytes, summary: p.summary, bounds, autoApprove: bounds !== null },
+      details: { requestId, camera: cam, source: selfOf(this.d), target, targetName: p.targetName ?? null, origin: who.actor.origin, label: who.actor.label, bytes, summary: p.summary, bounds, autoApprove: bounds !== null },
     });
     return { requestId };
   }
@@ -408,7 +408,7 @@ export class MoveSource {
     }
     r.plan = p;
     r.positions = { count, travel: withP.positions };
-    r.approvedAt = this.now();
+    r.approvedAt = nowOf(this.d);
     r.budgetS = p.budgetS;
     this.d.journal.save(r);
     this.d.emit({ kind: 'move.approve', moveId: id, plan: p });
@@ -416,7 +416,7 @@ export class MoveSource {
       action: 'move-approve', category: ['configuration'], type: ['change'], outcome: 'success',
       user: who.user, ip: who.ip, userAgent: who.userAgent, camera: r.camera,
       message: `Camera move ${id} approved: ${r.camera} to ${r.peer.name || r.peer.proxyId}, ${p.transfer ? `content ${p.kinds.join(', ') || 'none'} (${p.space})` : 'no content'}, budget ${p.budgetS} s for an estimate of ${p.estimateS} s${withP.positions === 'carried' ? `; positions: ${count} go with the camera` : withP.positions === 'not_taken' ? `; positions stay behind: the target does not take them (${count})` : ''}`,
-      details: { positions: withP.positions, moveId: id, camera: r.camera, source: this.self(), target: r.peer.proxyId, origin: who.actor.origin, label: who.actor.label, plan: p, kinds: p.kinds, space: p.space, settings: r.settings ?? null, budgetS: p.budgetS, estimateS: p.estimateS },
+      details: { positions: withP.positions, ...this.ids(r), origin: who.actor.origin, label: who.actor.label, plan: p, kinds: p.kinds, space: p.space, settings: r.settings ?? null, budgetS: p.budgetS, estimateS: p.estimateS },
     });
     return { status: 202, body: {} };
   }
@@ -471,7 +471,7 @@ export class MoveSource {
     if (activeCameraIds(this.d.running()).includes(cam) || (node && node.moved !== r.id)) return failed('camera_active');
     if (r.phase !== 'finished') {
       r.phase = 'finished';
-      r.endedAt = this.now();
+      r.endedAt = nowOf(this.d);
       this.d.journal.save(r);
     }
     // Only what arrived (step 4 Task 6): the receiver's keep list stays, and
@@ -479,7 +479,7 @@ export class MoveSource {
     const { deleted, kept } = end.purge(cam, {
       keep: r.keep ?? null,
       listed: new Set((r.manifest ?? []).map((c) => c.id)),
-      note: { moveId: r.id, to: { proxyId: r.peer.proxyId, name: r.peer.name }, at: this.now() },
+      note: { moveId: r.id, to: { proxyId: r.peer.proxyId, name: r.peer.name }, at: nowOf(this.d) },
       ...(r.keepMissing ? { missing: r.keepMissing } : {}),
       ...(r.keepCopied ? { copied: r.keepCopied } : {}),
     });
@@ -508,7 +508,7 @@ export class MoveSource {
     this.phaseEvent(r);
     const total = sum(deleted);
     const stayed = sum(kept);
-    const who = { source: this.self(), target: r.peer.proxyId, role: 'source' };
+    const who = { source: selfOf(this.d), target: r.peer.proxyId, role: 'source' };
     this.d.audit.write({
       action: 'move-cleanup', category: ['configuration'], type: ['deletion'], outcome: 'success',
       user: 'cams-admin', camera: cam,
@@ -519,7 +519,7 @@ export class MoveSource {
       action: 'move-done', category: ['configuration'], type: ['change'], outcome: 'success',
       user: 'cams-admin', camera: cam,
       message: `Camera move ${r.id} (${cam} to ${r.peer.name || r.peer.proxyId}) done${a.abandoned ? ', the transfer ended early' : ''}`,
-      details: { moveId: r.id, camera: cam, ...who, abandoned: a.abandoned, files: total.files, bytes: total.bytes, durationS: Math.max(0, Math.round(((r.endedAt ?? this.now()) - r.startedAt) / 1000)) },
+      details: { moveId: r.id, camera: cam, ...who, abandoned: a.abandoned, files: total.files, bytes: total.bytes, durationS: Math.max(0, Math.round(((r.endedAt ?? nowOf(this.d)) - r.startedAt) / 1000)) },
     });
     this.d.journal.bury({ moveId: r.id, role: 'source', phase: 'finished', deleted });
     this.d.journal.remove(r.id);
@@ -554,7 +554,7 @@ export class MoveSource {
       if (r.switchedOver) r.cancelPending = true;
       if (a.expectedLeaf) r.expectedLeaf = a.expectedLeaf;
       r.phase = 'cancelled';
-      r.endedAt = this.now();
+      r.endedAt = nowOf(this.d);
       this.d.journal.save(r);
     }
     end.dropManifests(r.id);
@@ -655,7 +655,7 @@ export class MoveSource {
 
   // A failed give-back step: audited at most hourly per move, never silent.
   private giveBackFailed(r: MoveRecord, step: string, e: StepFailed): void {
-    const t = this.now();
+    const t = nowOf(this.d);
     const last = this.failAudited.get(r.id);
     const attempts = (this.retry.get(r.id)?.attempts ?? 0) + 1;
     if (last !== undefined && t - last < HOUR) return;
@@ -664,7 +664,7 @@ export class MoveSource {
       action: 'move-cancel', category: ['configuration'], type: ['change'], outcome: 'failure',
       user: 'cams-admin', camera: r.camera,
       message: `Camera move ${r.id} (${r.camera} to ${r.peer.name || r.peer.proxyId}): giving the camera back is not done yet, ${step} failed (${e.code}): ${e.message}; the camera runs here, trying again`,
-      details: { moveId: r.id, camera: r.camera, source: this.self(), target: r.peer.proxyId, role: 'source', phase: r.cancelledFrom ?? 'opened', step, code: e.code, detail: e.message.slice(0, 200), attempts },
+      details: { ...this.ids(r), phase: r.cancelledFrom ?? 'opened', step, code: e.code, detail: e.message.slice(0, 200), attempts },
     });
   }
 
@@ -687,7 +687,7 @@ export class MoveSource {
       action: 'move-cancel', category: ['configuration'], type: ['change'], outcome: 'success',
       user: reason ? 'system' : 'cams-admin', camera: r.camera,
       message: `Camera move ${r.id} (${r.camera} to ${r.peer.name || r.peer.proxyId}) ${reason ? 'expired: not approved within 30 minutes' : `cancelled in ${phase}`}: ${!r.switchedOver ? 'the camera stayed here' : detail.cert === 'not_managed' ? "the camera is back here with its FTP; its certificate was not restored because this proxy does not manage it: the camera keeps the target's certificate; restore it where it is managed (e.g. the cam1-cert-push job)" : 'the camera is back here with its own certificate and FTP'}`,
-      details: { moveId: r.id, camera: r.camera, source: this.self(), target: r.peer.proxyId, role: 'source', phase, switchedBack: r.switchedOver === true, ...(reason ? { reason } : {}), ...detail },
+      details: { ...this.ids(r), phase, switchedBack: r.switchedOver === true, ...(reason ? { reason } : {}), ...detail },
     });
     this.d.journal.bury({ moveId: r.id, role: 'source', phase: 'cancelled', ...(r.switchedOver ? { camera: r.camera } : {}) });
     this.d.journal.remove(r.id);
@@ -709,13 +709,9 @@ export class MoveSource {
 
   private terminalEvent(id: string, phase: MoveTombstone['phase'], code?: string): void {
     if (phase === 'failed') this.d.emit({ kind: 'move.phase', moveId: id, role: 'source', phase: 'failed', ok: false, code: code ?? 'internal' });
-    else this.d.emit({ kind: 'move.phase', moveId: id, role: 'source', phase, ok: true, ...this.keep() });
+    else this.d.emit({ kind: 'move.phase', moveId: id, role: 'source', phase, ok: true, ...keepFields(this.d) });
   }
 
-  private keep(): { keepDays?: number } {
-    const r = this.d.retention?.();
-    return r ? { keepDays: keepDaysOf(r) } : {};
-  }
 
   // Offers never approved (final review 5): an opened move with no plan
   // OFFER_EXPIRY_MS after it opened closes here (nothing was switched),
@@ -723,7 +719,7 @@ export class MoveSource {
   expireOffers(): void {
     let open: MoveRecord[];
     try {
-      open = this.d.journal.all().filter((r) => r.role === 'source' && r.phase === 'opened' && !r.plan && this.now() - r.startedAt > OFFER_EXPIRY_MS);
+      open = this.d.journal.all().filter((r) => r.role === 'source' && r.phase === 'opened' && !r.plan && nowOf(this.d) - r.startedAt > OFFER_EXPIRY_MS);
     } catch {
       return;
     }
@@ -731,7 +727,7 @@ export class MoveSource {
       r.cancelledFrom = 'opened';
       r.switchedOver = false;
       r.phase = 'cancelled';
-      r.endedAt = this.now();
+      r.endedAt = nowOf(this.d);
       this.d.journal.save(r);
       this.d.end?.dropManifests(r.id);
       this.closeCancelled(r, {}, 'offer_expired');
@@ -756,14 +752,14 @@ export class MoveSource {
     if (fresh && !moveEnded(fresh.phase)) {
       fresh.phase = 'failed';
       fresh.failure = 'token_address';
-      fresh.endedAt = this.now();
+      fresh.endedAt = nowOf(this.d);
       this.d.journal.save(fresh);
       this.d.end?.dropManifests(fresh.id);
       this.d.audit.write({
         action: 'move-phase', category: ['configuration'], type: ['change'], outcome: 'failure',
         user: 'system', camera: fresh.camera,
         message: `Camera move ${fresh.id} (${fresh.camera} to ${fresh.peer.name || fresh.peer.proxyId}): failed (token_address: the move token was used from another address)`,
-        details: { moveId: fresh.id, camera: fresh.camera, source: this.self(), target: fresh.peer.proxyId, role: 'source', phase: 'failed', code: 'token_address' },
+        details: { ...this.ids(fresh), phase: 'failed', code: 'token_address' },
       });
     }
     this.d.emit({ kind: 'move.phase', moveId: r.id, role: 'source', phase: 'failed', ok: false, code: 'token_address' });
@@ -824,9 +820,9 @@ export class MoveSource {
   // summarize() for the camera; `fresh` (a request) always reads, the rest take a summary younger than SUMMARY_CACHE_MS.
   private summaryOf(cam: string, fresh = false): MoveSummary {
     const hit = this.summaries.get(cam);
-    if (!fresh && hit && this.now() - hit.at < SUMMARY_CACHE_MS) return hit.summary;
+    if (!fresh && hit && nowOf(this.d) - hit.at < SUMMARY_CACHE_MS) return hit.summary;
     const summary = summarize(this.d.inventory, cam);
-    this.summaries.set(cam, { at: this.now(), summary });
+    this.summaries.set(cam, { at: nowOf(this.d), summary });
     return summary;
   }
 
@@ -843,7 +839,7 @@ export class MoveSource {
       tokenHash: a.tokenHash, requestId: a.requestId, actor: p.actor, bounds: p.bounds,
       summary: p.summary, settings: p.settings, cameraConnection: p.connection,
       ...(p.answer ? { answer: p.answer } : {}),
-      chunks: {}, bytesDone: 0, startedAt: this.now(),
+      chunks: {}, bytesDone: 0, startedAt: nowOf(this.d),
     };
     this.d.journal.save(r);
     p.moveId = a.moveId;
@@ -904,7 +900,7 @@ export class MoveSource {
       }
       const fresh = this.source(r.id);
       if (fresh) {
-        fresh.autoApproval = { state: 'approved', at: this.now() };
+        fresh.autoApproval = { state: 'approved', at: nowOf(this.d) };
         this.d.journal.save(fresh);
       }
     } catch {
@@ -914,13 +910,13 @@ export class MoveSource {
 
   private autoWait(r: MoveRecord, reason: AutoWaitReason, detail?: string): void {
     const fresh = this.source(r.id) ?? r;
-    fresh.autoApproval = { state: 'waiting', reason, at: this.now() };
+    fresh.autoApproval = { state: 'waiting', reason, at: nowOf(this.d) };
     this.d.journal.save(fresh);
     this.d.audit.write({
       action: 'move-auto-approve', category: ['configuration'], type: ['info'], outcome: 'failure',
       user: 'cams-admin', camera: fresh.camera,
       message: `Camera move ${fresh.id} (${fresh.camera} to ${fresh.peer.name || fresh.peer.proxyId}): not approved automatically (${reason}); waiting for approval here`,
-      details: { moveId: fresh.id, camera: fresh.camera, source: this.self(), target: fresh.peer.proxyId, role: 'source', reason, ...(detail ? { detail } : {}), bounds: fresh.bounds ?? null, estimateS: fresh.answer?.estimateS ?? null },
+      details: { ...this.ids(fresh), reason, ...(detail ? { detail } : {}), bounds: fresh.bounds ?? null, estimateS: fresh.answer?.estimateS ?? null },
     });
   }
 
@@ -941,7 +937,7 @@ export class MoveSource {
       action: 'move-phase', category: ['configuration'], type: ['change'], outcome: 'failure',
       user: 'cams-admin', camera: cam,
       message: `Camera move ${moveId} (${cam} to ${a.target.name || a.target.proxyId}): rejected (${a.reason ?? 'no reason'}${detail ? `: ${detail}` : ''})`,
-      details: { moveId, camera: cam, source: this.self(), target: a.target.proxyId, role: 'source', phase: 'rejected', reason: a.reason ?? null, ...(detail ? { detail } : {}) },
+      details: { moveId, camera: cam, source: selfOf(this.d), target: a.target.proxyId, role: 'source', phase: 'rejected', reason: a.reason ?? null, ...(detail ? { detail } : {}) },
     });
   }
 
@@ -970,7 +966,7 @@ export class MoveSource {
       action: 'move-switch', category: ['configuration'], type: ['change'], outcome: 'success',
       user: 'cams-admin', camera: r.camera,
       message: `Camera move ${r.id}: switch-over to ${r.peer.name || r.peer.proxyId} started; ${r.camera} may serve the leaf ${a.expectedLeaf}; ${r.manifest.length} chunks listed`,
-      details: { moveId: r.id, camera: r.camera, source: this.self(), target: r.peer.proxyId, step: 'go', outcome: 'ok', leafFingerprint: a.expectedLeaf, publicKeyFingerprint: fingerprint(a.targetPublicKey), chunks: r.manifest.length },
+      details: { moveId: r.id, camera: r.camera, source: selfOf(this.d), target: r.peer.proxyId, step: 'go', outcome: 'ok', leafFingerprint: a.expectedLeaf, publicKeyFingerprint: fingerprint(a.targetPublicKey), chunks: r.manifest.length },
     });
     this.phaseEvent(r);
     return ok();

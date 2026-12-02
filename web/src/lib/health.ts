@@ -1,4 +1,5 @@
 import { cameraFtpClass, type CameraFtp } from './ftp';
+import { gbText } from './format';
 
 // The Status page's Health and Pi cards (spec 2026-10-03-health-summary-design
 // A3). The proxy's summary (`health` in /control/status, the same as
@@ -25,8 +26,6 @@ export interface UiHealth {
   // Every camera's block (spec 2026-10-05-multi-camera-host-design §6.5); absent from an older proxy.
   cameras?: { camera: { id: string; sd?: UiSd | null }; items: HealthItem[] }[];
 }
-
-const GB = 1024 ** 3;
 
 export function healthHeadline(h: UiHealth): string {
   if (h.problemCount > 0) return `${h.problemCount} problem${h.problemCount === 1 ? '' : 's'}`;
@@ -75,7 +74,7 @@ export function uptimeText(s: number | null): string {
 }
 
 export function memoryText(m: UiMemory | null): string {
-  return m ? `${m.usedPercent.toFixed(1)} % of ${(m.totalBytes / GB).toFixed(1)} GB` : '—';
+  return m ? `${m.usedPercent.toFixed(1)} % of ${gbText(m.totalBytes)}` : '—';
 }
 
 export function loadText(l: UiLoad | null): string {
@@ -83,7 +82,7 @@ export function loadText(l: UiLoad | null): string {
 }
 
 export function diskText(d: UiDisk | null): string {
-  return d ? `${d.usedPercent.toFixed(1)} % used, ${(d.freeBytes / GB).toFixed(1)} GB free` : '—';
+  return d ? `${d.usedPercent.toFixed(1)} % used, ${gbText(d.freeBytes)} free` : '—';
 }
 
 // The Clips card's "Camera upload" line: red exactly when the summary's ftp

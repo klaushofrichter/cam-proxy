@@ -1,4 +1,5 @@
-import { readdirSync, rmSync } from 'fs';
+import { rmSync } from 'fs';
+import { listDirSync } from '../fs-util';
 import { join } from 'path';
 import { PrivateFileInvalid, readPrivateJson, writePrivateJson } from '../fleet/private-file';
 import { parseChunkId, type ManifestFile } from './inventory';
@@ -78,13 +79,7 @@ export class ManifestCache {
     let idx = this.index.get(moveId);
     if (!idx) {
       idx = new Map();
-      let names: string[] = [];
-      try {
-        names = readdirSync(manifestCacheDir(this.dataDir, moveId));
-      } catch {
-        /* nothing cached yet */
-      }
-      for (const n of names) {
+      for (const n of listDirSync(manifestCacheDir(this.dataDir, moveId))) {
         const m = FILE.exec(n);
         if (!m) continue;
         const chunkId = `${m[1]}:${m[2]}`;

@@ -1,3 +1,4 @@
+import { nowOf } from './side';
 import { createHash } from 'crypto';
 import { constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync } from 'fs';
 import { open } from 'fs/promises';
@@ -193,9 +194,6 @@ export class Copier {
     this.pausedNow = record.pausedNoSpace === true;
   }
 
-  private now(): number {
-    return (this.d.now ?? Date.now)();
-  }
 
   private t<K extends keyof NonNullable<CopierDeps['timing']>>(k: K, dflt: number): number {
     return this.d.timing?.[k] ?? dflt;
@@ -225,7 +223,7 @@ export class Copier {
   // The copier's fields into the journal's record (another writer may have
   // changed the phase: then the copy stops).
   private save(force = false): void {
-    const now = this.now();
+    const now = nowOf(this.d);
     if (!force && now - this.lastSave < this.t('saveEveryMs', 1000)) return;
     const fresh = this.d.journal.load(this.r.id);
     if (!fresh || fresh.role !== 'target' || fresh.phase !== 'copying') throw new Stopped();
@@ -258,14 +256,14 @@ export class Copier {
     // Without content the camera's PTZ positions still come (plan D).
     if (!this.r.plan.transfer && !this.r.plan.kinds.includes('ptz')) return this.finish();
     if (this.r.copyStartedAt === undefined) {
-      this.r.copyStartedAt = this.now();
+      this.r.copyStartedAt = nowOf(this.d);
       this.save(true);
     }
     this.manifest = await this.fetchManifest();
     this.save(true);
     const start = this.bytes();
     this.lastDecile = start.total ? Math.floor((start.done * 10) / start.total) : 0;
-    this.lastAuditAt = this.now();
+    this.lastAuditAt = nowOf(this.d);
     await this.pass();
     // P12: the switch-over day once more after the source listed it anew.
     if (!this.refreshed && this.manifest.some((c) => c.day >= this.approvalDay())) {
@@ -478,7 +476,7 @@ export class Copier {
   // freed room is its own camera's).
   private roomFor(c: ChunkMeta): boolean {
     const at = this.d.space.evictedAt?.() ?? null;
-    if (at !== null && this.now() - at < RETURN_EVICT_QUIET_MS) return false;
+    if (at !== null && nowOf(this.d) - at < RETURN_EVICT_QUIET_MS) return false;
     const u = this.d.space.usage();
     if (u.used + c.bytes > u.budget * (1 - RETURN_RESERVE)) return false;
     return this.fits(c);
@@ -565,7 +563,7 @@ export class Copier {
         const ptz = () => ({ ...importPtz(this.d.catalog, this.r.camera, rows, this.r.startedAt), skipped: 0, failed: 0, map: {} });
         imported = c.kind === 'ptz'
           ? await (this.d.ptzLocked ? this.d.ptzLocked(this.r.camera, ptz) : ptz())
-          : importRows(this.paths, this.r.camera, rows, verified, prev?.imported, { moveId: this.r.id, from: { proxyId: this.r.peer.proxyId, name: this.r.peer.name }, at: this.now() });
+          : importRows(this.paths, this.r.camera, rows, verified, prev?.imported, { moveId: this.r.id, from: { proxyId: this.r.peer.proxyId, name: this.r.peer.name }, at: nowOf(this.d) });
       } catch {
         logger.warn({ moveId: this.r.id, chunkId: c.id }, 'move_copy_import_failed');
         if (i < ATTEMPTS - 1) {
@@ -751,7 +749,7 @@ export class Copier {
     const hash = createHash('sha256');
     let size = 0;
     const guard = idleGuard(res.body, this.t('idleMs', MINUTE));
-    const t0 = this.now();
+    const t0 = nowOf(this.d);
     // A return measures its rate only from a file fetched without pressure or a limit (the bucket's waits are not the link's speed, N1).
     const free = !this.pressure() && !Number.isFinite(this.rate);
     guard.arm();
@@ -774,7 +772,7 @@ export class Copier {
         await fh.write(buf);
         // A long file still reports every minute.
         this.inflight = size;
-        if (this.now() - this.lastEmit >= MINUTE) this.progress();
+        if (nowOf(this.d) - this.lastEmit >= MINUTE) this.progress();
         guard.arm();
       }
     } catch (err) {
@@ -787,7 +785,7 @@ export class Copier {
       this.inflight = 0;
       await fh.close();
     }
-    const tookMs = this.now() - t0;
+    const tookMs = nowOf(this.d) - t0;
     if (free && !this.pressure() && size > 0 && tookMs > 0) this.measuredBps = (size * 1000) / tookMs;
     if (size !== f.size || hash.digest('hex') !== f.sha256) return 'bad';
     if (staged) {
@@ -825,14 +823,14 @@ export class Copier {
   // A source answer that is neither 200 nor 404: 503 and 429 are pressure (the
   // rate halves for a minute), never the source down; anything else is.
   private noteStatus(status: number): void {
-    if (status === 503 || status === 429) this.sourceBusyUntil = this.now() + MINUTE;
+    if (status === 503 || status === 429) this.sourceBusyUntil = nowOf(this.d) + MINUTE;
     else this.noteDown(String(status));
   }
 
   // The source not answering or refusing (anything but 200 and 404): a log
   // line and an audit record at the first failure, then every 6 hours while it lasts.
   private noteDown(what: string): void {
-    const now = this.now();
+    const now = nowOf(this.d);
     if (!this.down) {
       this.down = { since: now, failures: 0, audited: -Infinity };
       logger.warn({ moveId: this.r.id, answer: what }, 'move_copy_source_unreachable');
@@ -912,12 +910,12 @@ export class Copier {
   }
 
   private pressure(): boolean {
-    return this.d.paused() || this.d.cpuBusy?.() === true || this.now() < this.sourceBusyUntil;
+    return this.d.paused() || this.d.cpuBusy?.() === true || nowOf(this.d) < this.sourceBusyUntil;
   }
 
   // Recomputed at every file and every minute (S §8.3).
   private updateRate(): void {
-    const now = this.now();
+    const now = nowOf(this.d);
     if (this.r.returnOf) {
       // A return is not paced (no budget, ruling 8 as changed in fix round 1): the probe if any, else
       // as fast as it goes; halved under pressure (of the probe, else of the last file's rate).
@@ -953,7 +951,7 @@ export class Copier {
   }
 
   private currentRate(): number {
-    if (this.now() - this.rateAt >= MINUTE) this.updateRate();
+    if (nowOf(this.d) - this.rateAt >= MINUTE) this.updateRate();
     return this.rate;
   }
 
@@ -963,7 +961,7 @@ export class Copier {
 
   // move.progress every 10 % of the bytes or 60 s; the audit at the same 10 % steps and at least hourly.
   private progress(force = false): void {
-    const now = this.now();
+    const now = nowOf(this.d);
     const { done, total } = this.bytes();
     const decile = total > 0 ? Math.floor((done * 10) / total) : 10;
     const step = decile > this.lastDecile;

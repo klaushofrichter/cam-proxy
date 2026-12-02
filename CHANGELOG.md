@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Internal cleanup (shared helpers, fewer duplicates); the cams-admin page polls pause while the tab is hidden.
+
 ## v2026.11.30.1
 
 ## v2026.11.23.3

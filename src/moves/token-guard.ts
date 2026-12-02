@@ -1,3 +1,4 @@
+import { MINUTE } from '../time-units';
 import type { NextFunction, Request, Response } from 'express';
 import { clientIp } from '../api/auth';
 import type { AuditLog } from '../audit/audit-log';
@@ -34,7 +35,7 @@ export interface MoveGuardDeps {
 
 export type MoveRefusal = 'no-token' | 'unknown-move' | 'ended' | 'wrong-token' | 'wrong-address';
 
-const WINDOW_MS = 10 * 60_000;
+const WINDOW_MS = 10 * MINUTE;
 const BEARER = /^Bearer ([\x21-\x7e]{1,512})$/;
 const UNKNOWN = '*';
 
