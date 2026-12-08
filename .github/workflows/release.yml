@@ -187,18 +187,14 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "$TAG already released - skipping."; exit 0
           fi
-          : > /tmp/notes.md
+          # What changed: the commits since the previous release (baseline requirement 8).
+          PREV=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName -q '.[0].tagName' 2>/dev/null || true)
+          if [ -n "$PREV" ] && ! git rev-parse -q --verify "refs/tags/$PREV" >/dev/null; then PREV=""; fi
+          bash scripts/release-notes.sh "$PREV" "$TAG" > /tmp/notes.md
+          # The hand-written CHANGELOG [Unreleased] entries, if any, below the commit list.
           awk '/^## \[?Unreleased\]?/ { grab = 1; next } grab && /^## / { exit } grab { print }' CHANGELOG.md \
             | sed '/^[[:space:]]*$/d' > /tmp/curated.md
-          if [ -s /tmp/curated.md ]; then cat /tmp/curated.md >> /tmp/notes.md; printf '\n' >> /tmp/notes.md; fi
-          PREV=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName -q '.[0].tagName' 2>/dev/null || true)
-          printf '### Changes\n\n' >> /tmp/notes.md
-          if [ -n "$PREV" ] && git rev-parse "$PREV" >/dev/null 2>&1; then
-            git log --no-merges --pretty='- %s' "${PREV}..HEAD" >> /tmp/notes.md
-            printf '\n**Full diff:** https://github.com/%s/compare/%s...%s\n' "$GITHUB_REPOSITORY" "$PREV" "$TAG" >> /tmp/notes.md
-          else
-            git log --no-merges --pretty='- %s' -30 >> /tmp/notes.md
-          fi
+          if [ -s /tmp/curated.md ]; then printf '\n### Changelog\n\n' >> /tmp/notes.md; cat /tmp/curated.md >> /tmp/notes.md; fi
           printf '\nImage: `ghcr.io/klaushofrichter/cam-proxy:%s` (`@%s`; linux/amd64, linux/arm64)\n' "$TAG" "$DIGEST" >> /tmp/notes.md
           # Only what the deploy job checked; the release exists only if it passed.
           {
