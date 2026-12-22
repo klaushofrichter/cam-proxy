@@ -222,6 +222,13 @@ describe('CameraFtpWatch', () => {
     await new Promise((r) => setTimeout(r, 60));
     expect(reads).toBe(n);
   });
+  // CI, release #457: a status poll that finished after the camera was removed asked for it.
+  it('never rejects: a throwing active() (a removed camera) reads nothing', async () => {
+    let reads = 0;
+    const w = new CameraFtpWatch({ read: async () => (reads++, camFtp()), target: () => TARGET, audit: new AuditLog({ dir: tmp('ftp-audit-'), version: 't' }), active: () => { throw new Error('camera cam6 is not configured'); } });
+    await expect(w.checkNow()).resolves.toBeDefined();
+    expect(reads).toBe(0);
+  });
 });
 
 describe('clipsStalled', () => {
