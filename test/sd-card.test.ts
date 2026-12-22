@@ -95,6 +95,12 @@ describe('SdWatch', () => {
     const w = new SdWatch({ read: async () => parseSd(HDD_FULL, rec()), active: () => true, lastClip: () => { throw new Error('database is not open'); }, recordings: async () => [], now: () => NOW });
     await expect(w.checkNow()).resolves.toMatchObject({ freeMB: 900, lastClipAt: null });
   });
+  it('never rejects: a throwing active() (a removed camera) reads nothing', async () => {
+    let reads = 0;
+    const w = new SdWatch({ read: async () => (reads++, parseSd(HDD_FULL, rec())), active: () => { throw new Error('camera cam6 is not configured'); }, lastClip: () => NOW, recordings: async () => [], now: () => NOW });
+    await expect(w.checkNow()).resolves.toBeDefined();
+    expect(reads).toBe(0);
+  });
   it('stopped during a read: nothing else is asked and nothing changes', async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));

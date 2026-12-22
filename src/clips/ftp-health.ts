@@ -140,7 +140,14 @@ export class CameraFtpWatch {
   }
 
   private async check(): Promise<CameraFtpView> {
-    if (!this.d.active()) return this.view();
+    // A status poll that lands after the camera was removed: its lookup throws, so nothing to read.
+    let active: boolean;
+    try {
+      active = this.d.active();
+    } catch {
+      active = false;
+    }
+    if (!active) return this.view();
     const seq = this.seq;
     try {
       const ftp = await this.d.read();
